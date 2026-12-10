@@ -27,6 +27,7 @@ def EnsureInit(): void
     on_cancel: () => Cancel(),
     on_pick_provider: () => PickProvider(),
     on_clear_context: () => ClearContext(),
+    on_toggle_activity: () => ToggleActivity(),
   })
 enddef
 
@@ -62,15 +63,20 @@ def EnsureClient(): acp.AcpClient
 
   var cbs = {
     on_chunk: (chunk) => {
-      SyncMeta('Streaming…')
+      SyncMeta('✍️ Writing…')
       ui.AppendChunk(chunk)
+    },
+    on_thought: (chunk) => {
+      SyncMeta('💭 Thinking…')
+      ui.AppendThought(chunk)
     },
     on_status: (st) => {
       SyncMeta(st)
     },
-    on_tool: (title, _kind, _input) => {
-      SyncMeta('⚙ ' .. title)
-      ui.AppendNote('⚙', title)
+    on_tool: (title, kind, _input) => {
+      var emoji = ui.ToolEmoji(title, kind)
+      SyncMeta(emoji .. ' ' .. ui.Truncate(title, 36))
+      ui.AppendTool(title, kind)
     },
     on_tool_done: () => {
       silent! checktime
@@ -80,14 +86,14 @@ def EnsureClient(): acp.AcpClient
     },
     on_error: (msg) => {
       busy = false
-      SyncMeta('Erreur')
-      ui.AppendNote('⚠', msg)
+      SyncMeta('❌ Error')
+      ui.AppendNote('❌', msg)
     },
     on_exit: (_code, detail) => {
       busy = false
-      SyncMeta('Arrêté')
+      SyncMeta('⏸️ Stopped')
       if !empty(detail)
-        ui.AppendNote('ℹ', detail)
+        ui.AppendNote('ℹ️', detail)
       endif
     },
   }
@@ -119,7 +125,7 @@ export def Toggle(use_range: bool = false, line1: number = 0, line2: number = 0)
   CaptureSource()
   if use_range && line1 > 0 && line2 > 0
     selection = context.CaptureSelection(source_buf, line1, line2)
-    SyncMeta(busy ? 'En cours…' : 'Prêt')
+    SyncMeta(busy ? '⏳ Working…' : '✅ Ready')
     ui.Open(true)
     return
   endif
@@ -127,7 +133,7 @@ export def Toggle(use_range: bool = false, line1: number = 0, line2: number = 0)
   if ui.IsOpen()
     ui.Close()
   else
-    SyncMeta(busy ? 'En cours…' : 'Prêt')
+    SyncMeta(busy ? '⏳ Working…' : '✅ Ready')
     ui.Open(true)
   endif
 enddef
@@ -138,7 +144,7 @@ export def Ask(prompt: string, use_range: bool = false, line1: number = 0, line2
   if use_range && line1 > 0 && line2 > 0
     selection = context.CaptureSelection(source_buf, line1, line2)
   endif
-  SyncMeta(busy ? 'En cours…' : 'Prêt')
+  SyncMeta(busy ? '⏳ Working…' : '✅ Ready')
   ui.Open(true)
   if !empty(trim(prompt))
     Send(trim(prompt))
@@ -151,7 +157,7 @@ export def Send(user_text: string): void
     return
   endif
   if busy
-    ui.AppendNote('ℹ', 'Un tour est déjà en cours (<C-c> pour annuler).')
+    ui.AppendNote('ℹ️', 'A turn is already running (<C-c> to cancel).')
     return
   endif
 
@@ -160,19 +166,19 @@ export def Send(user_text: string): void
   # Clear one-shot visual selection once sent
   selection = {}
   busy = true
-  SyncMeta('Connexion…')
+  SyncMeta('🔌 Connecting…')
 
   var c = EnsureClient()
   c.Prompt(built.prompt, (_res) => {
     busy = false
     ui.EndStream()
-    SyncMeta('Prêt')
+    SyncMeta('✅ Ready')
     silent! checktime
   }, (err) => {
     busy = false
     ui.EndStream()
-    SyncMeta('Erreur')
-    ui.AppendNote('⚠', err)
+    SyncMeta('❌ Error')
+    ui.AppendNote('❌', err)
   })
 enddef
 
@@ -181,8 +187,8 @@ export def Cancel(): void
     client.Cancel()
     busy = false
     ui.EndStream()
-    SyncMeta('Annulé')
-    ui.AppendNote('⏹', 'Tour annulé.')
+    SyncMeta('⏹️ Cancelled')
+    ui.AppendNote('⏹️', 'Turn cancelled.')
   endif
 enddef
 
@@ -195,7 +201,7 @@ export def NewSession(): void
   endif
   busy = false
   selection = {}
-  SyncMeta('Prêt')
+  SyncMeta('✅ Ready')
   ui.ClearChat()
   if !ui.IsOpen()
     ui.Open(true)
@@ -205,13 +211,18 @@ enddef
 export def ToggleMode(): void
   EnsureInit()
   CaptureSource()
-  SyncMeta(busy ? 'En cours…' : 'Prêt')
+  SyncMeta(busy ? '⏳ Working…' : '✅ Ready')
   ui.ToggleMode()
+enddef
+
+export def ToggleActivity(): void
+  EnsureInit()
+  ui.ToggleActivity()
 enddef
 
 export def ClearContext(): void
   selection = {}
-  SyncMeta(busy ? 'En cours…' : 'Prêt')
+  SyncMeta(busy ? '⏳ Working…' : '✅ Ready')
 enddef
 
 export def SwitchProvider(id: string): void
@@ -219,7 +230,7 @@ export def SwitchProvider(id: string): void
   var found = providers.Get(id)
   if empty(found)
     echohl ErrorMsg
-    echomsg 'aivim: provider inconnu "' .. id .. '"'
+    echomsg 'aivim: unknown provider "' .. id .. '"'
     echohl None
     return
   endif
@@ -229,11 +240,11 @@ export def SwitchProvider(id: string): void
   endif
   active_provider = found
   busy = false
-  SyncMeta('Prêt')
+  SyncMeta('✅ Ready')
   if ui.IsOpen()
-    ui.AppendNote('🔄', 'Provider changé pour ' .. found.label .. ' (' .. found.id .. ')')
+    ui.AppendNote('🔄', 'Switched provider to ' .. found.label .. ' (' .. found.id .. ')')
   else
-    echomsg 'aivim: provider actif -> ' .. found.label
+    echomsg 'aivim: active provider -> ' .. found.label
   endif
 enddef
 

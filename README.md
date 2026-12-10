@@ -39,6 +39,9 @@ let g:aivim_ui = 'vsplit'
 " Permissions ACP : 'auto' (tout accepter dans la session) ou 'ask' (popup par outil)
 let g:aivim_permissions = 'auto'
 
+" Afficher les appels d'outils et réflexions par défaut (0 = masqué, 1 = affiché)
+let g:aivim_show_activity = 0
+
 " Provider ACP personnalisé (optionnel)
 " let g:aivim_custom_provider = {
 "   \ 'label': 'Mon Agent',
@@ -56,6 +59,7 @@ let g:aivim_permissions = 'auto'
 | `<leader>am` | `:AiMode` | Basculer entre `vsplit` et `popup` |
 | `<leader>ap` | `:AiProvider [id]` | Choisir ou changer de provider ACP |
 | `<leader>an` | `:AiNew` | Démarrer une nouvelle session ACP |
+| `<leader>at` / `t` / `<C-t>` | `:AiToggleActivity` | Afficher ou masquer les appels d'outils et la réflexion (masqués par défaut) |
 | `<C-c>` (dans l'UI) | `:AiCancel` | Annuler le tour en cours |
 | `<C-x>` (dans l'UI) | `:AiClearContext` | Retirer la sélection attachée |
 

@@ -72,6 +72,26 @@ endwhile
 var final_chat = join(getbufline(ui.ChatBuf(), 1, '$'), "\n")
 Assert(done, 'ACP streaming response received with auto-approved permission (got: ' .. substitute(final_chat, "\n", ' | ', 'g') .. ')')
 
+# 3b. Activity (tool calls & thoughts) is hidden by default and toggleable
+Assert(!ui.ShowActivity(), 'activity is hidden by default')
+Assert(final_chat =~# '2 tool calls', 'collapsed summary shows 2 tool calls')
+Assert(final_chat =~# 'thinking', 'collapsed summary mentions thinking')
+Assert(final_chat !~# 'Checking files and references', 'thought text is hidden when collapsed')
+Assert(final_chat !~# 'rg -n', 'tool call detail is hidden when collapsed')
+
+session.ToggleActivity()
+Assert(ui.ShowActivity(), 'activity toggled to shown')
+var expanded_chat = join(getbufline(ui.ChatBuf(), 1, '$'), "\n")
+Assert(expanded_chat =~# '💭 Checking files and references', 'thought text shown with emoji when expanded')
+Assert(expanded_chat =~# '📄 File plugin/aivim.vim', 'file read tool shown with file emoji when expanded')
+Assert(expanded_chat =~# '🔎 rg -n', 'search tool shown with search emoji when expanded')
+
+session.ToggleActivity()
+Assert(!ui.ShowActivity(), 'activity toggled back to hidden')
+var collapsed_again = join(getbufline(ui.ChatBuf(), 1, '$'), "\n")
+Assert(collapsed_again !~# 'Checking files and references', 'thought text hidden again after second toggle')
+Assert(collapsed_again =~# '2 tool calls', 'collapsed summary restored after second toggle')
+
 # 4. Toggle UI vsplit -> popup -> vsplit
 Assert(ui.Mode() ==# 'vsplit', 'initial UI mode is vsplit')
 session.ToggleMode()

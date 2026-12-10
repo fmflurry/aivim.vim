@@ -54,6 +54,10 @@ export def MaxFileBytes(): number
   return max([4096, str2nr(string(Get('max_file_bytes', 32768)))])
 enddef
 
+export def ShowActivity(): bool
+  return !empty(Get('show_activity', false))
+enddef
+
 export def Debug(): bool
   return !empty(Get('debug', false))
 enddef

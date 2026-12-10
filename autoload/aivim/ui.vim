@@ -26,15 +26,73 @@ var popup_complete_start: number = -1
 
 var current_mode: string = 'vsplit'
 var provider_label: string = 'ACP'
-var status_text: string = 'Prêt'
+var status_text: string = '✅ Ready'
 var selection_badge: string = ''
 var active_cwd: string = ''
 var streaming_active: bool = false
+var show_activity: bool = false
+var chat_entries: list<dict<any>> = []
 var handlers: dict<any> = {}
 
 export def Setup(cbs: dict<any>): void
   handlers = cbs
   current_mode = config.UiMode()
+  show_activity = config.ShowActivity()
+enddef
+
+export def ShowActivity(): bool
+  return show_activity
+enddef
+
+export def ToggleActivity(): void
+  show_activity = !show_activity
+  RefreshHeaders()
+  RenderChat()
+enddef
+
+export def Truncate(text: string, max_len: number): string
+  var single = trim(substitute(text, '[\r\n]\+', ' ', 'g'))
+  if strchars(single) <= max_len
+    return single
+  endif
+  return strcharpart(single, 0, max([1, max_len - 1])) .. '…'
+enddef
+
+export def ToolEmoji(title: string, kind: string): string
+  var k = tolower(kind)
+  var t = tolower(title)
+  if k =~# 'web\|fetch\|browser' || t =~# '\<on web\>\|https\?://\|\<web\>'
+    return '🌐'
+  elseif t =~# '\<git\>'
+    return '🌿'
+  elseif k =~# 'test' || t =~# '\<test\>\|\<pytest\>\|\<jest\>\|\<vitest\>\|\<build\>'
+    return '🧪'
+  elseif k =~# 'search\|grep\|find' || t =~# '^\s*\(rg\|grep\|find\|fd\)\>\|search'
+    return '🔎'
+  elseif k =~# 'edit\|write\|delete\|patch' || t =~# '\<edit\>\|\<write\>\|\<patch\>\|\<delete\>\|\<create\>'
+    return '✏️'
+  elseif k =~# 'read\|view' || t =~# '^file \|^read \|\<cat\>'
+    return '📄'
+  elseif k =~# 'exec\|shell\|bash\|term\|cmd' || t =~# '^\s*\(ls\|cd\|bash\|sh\|zsh\|npm\|pnpm\|dotnet\|cargo\|python\)\>'
+    return '💻'
+  endif
+  return '🔧'
+enddef
+
+def ProviderEmoji(label: string): string
+  var l = tolower(label)
+  if l =~# 'claude'
+    return '🟠'
+  elseif l =~# 'opencode'
+    return '⚡'
+  elseif l =~# 'codex'
+    return '🟢'
+  elseif l =~# 'antigravity'
+    return '🚀'
+  elseif l =~# 'vibe'
+    return '🌊'
+  endif
+  return '🤖'
 enddef
 
 export def SetMeta(prov_label: string, status: string, sel_badge: string, cwd: string): void
@@ -83,85 +141,167 @@ def EnsureInputBuf(): number
   return input_buf
 enddef
 
-export def ClearChat(): void
+def RenderActivitySummary(tools: number, thoughts: number): string
+  var parts: list<string> = []
+  if tools > 0
+    add(parts, printf('🧰 %d %s', tools, tools == 1 ? 'tool call' : 'tool calls'))
+  endif
+  if thoughts > 0
+    add(parts, '💭 thinking')
+  endif
+  return '> ▸ ' .. join(parts, ' · ') .. '  (t / <C-t> to show)'
+enddef
+
+def RenderChat(): void
   var bnr = EnsureChatBuf()
+  var lines: list<string> = [
+    '✨ aivim · ' .. ProviderEmoji(provider_label) .. ' ' .. provider_label,
+    '💡 Ask a question or request a refactor. Use @current or @{file} for context.',
+  ]
+
+  for entry in chat_entries
+    if entry.type ==# 'user'
+      add(lines, '')
+      add(lines, '### 👤 You')
+      if !empty(entry.refs)
+        add(lines, '> 📎 ' .. join(entry.refs, ' · '))
+      endif
+      for l in split(entry.text, "\n", true)
+        add(lines, l)
+      endfor
+    elseif entry.type ==# 'assistant'
+      add(lines, '')
+      add(lines, '### ' .. ProviderEmoji(entry.provider) .. ' ' .. entry.provider)
+      var pending_tools = 0
+      var pending_thoughts = 0
+      var had_content = false
+      for item in entry.items
+        if item.kind ==# 'tool' || item.kind ==# 'thought'
+          if show_activity
+            if item.kind ==# 'thought'
+              var cleaned = trim(item.text)
+              if !empty(cleaned)
+                var tlines = split(cleaned, "\n", true)
+                for idx in range(len(tlines))
+                  var pfx = idx == 0 ? '> 💭 ' : '>    '
+                  add(lines, pfx .. tlines[idx])
+                endfor
+              else
+                add(lines, '> 💭 Thinking…')
+              endif
+            else
+              add(lines, '> ' .. item.emoji .. ' ' .. item.title)
+            endif
+            had_content = true
+          else
+            if item.kind ==# 'tool'
+              pending_tools += 1
+            else
+              pending_thoughts += 1
+            endif
+          endif
+        else
+          if !show_activity && (pending_tools > 0 || pending_thoughts > 0)
+            add(lines, RenderActivitySummary(pending_tools, pending_thoughts))
+            pending_tools = 0
+            pending_thoughts = 0
+            had_content = true
+          endif
+          if had_content
+            add(lines, '')
+          endif
+          for l in split(item.text, "\n", true)
+            add(lines, l)
+          endfor
+          had_content = true
+        endif
+      endfor
+      if !show_activity && (pending_tools > 0 || pending_thoughts > 0)
+        add(lines, RenderActivitySummary(pending_tools, pending_thoughts))
+      endif
+    elseif entry.type ==# 'note'
+      add(lines, '')
+      add(lines, '> ' .. entry.icon .. ' ' .. entry.text)
+    endif
+  endfor
+
   setbufvar(bnr, '&modifiable', 1)
   silent deletebufline(bnr, 1, '$')
-  setbufline(bnr, 1, [
-    '✦ aivim · ' .. provider_label,
-    'Tape ta question ou ta demande de refacto. Utilise @current ou @{fichier} pour ajouter du contexte.',
-    '',
-  ])
+  setbufline(bnr, 1, lines)
   setbufvar(bnr, '&modifiable', 0)
-  streaming_active = false
   ScrollChatToBottom()
 enddef
 
-export def AppendLines(lines: list<string>): void
-  var bnr = EnsureChatBuf()
-  setbufvar(bnr, '&modifiable', 1)
-  var last = line('$', bufwinid(bnr))
-  if last <= 0
-    last = len(getbufline(bnr, 1, '$'))
+def EnsureAssistantEntry(): dict<any>
+  if empty(chat_entries) || chat_entries[-1].type !=# 'assistant'
+    add(chat_entries, {type: 'assistant', provider: provider_label, items: []})
   endif
-  if last == 1 && empty(getbufline(bnr, 1)[0])
-    setbufline(bnr, 1, lines)
-  else
-    appendbufline(bnr, last, lines)
-  endif
-  setbufvar(bnr, '&modifiable', 0)
-  ScrollChatToBottom()
+  return chat_entries[-1]
+enddef
+
+export def ClearChat(): void
+  chat_entries = []
+  streaming_active = false
+  RenderChat()
 enddef
 
 export def AppendUserMessage(text: string, refs: list<string>): void
-  streaming_active = false
-  var lines: list<string> = ['', '### ❯ Toi']
-  if !empty(refs)
-    add(lines, '> 📎 ' .. join(refs, ' · '))
-  endif
-  for l in split(text, "\n", true)
-    add(lines, l)
-  endfor
-  add(lines, '')
-  add(lines, '### ✦ ' .. provider_label)
-  add(lines, '')
-  AppendLines(lines)
   streaming_active = true
+  add(chat_entries, {type: 'user', text: text, refs: refs})
+  add(chat_entries, {type: 'assistant', provider: provider_label, items: []})
+  RenderChat()
+enddef
+
+export def AppendThought(chunk: string): void
+  var entry = EnsureAssistantEntry()
+  if !empty(entry.items) && entry.items[-1].kind ==# 'thought'
+    entry.items[-1].text ..= chunk
+  else
+    add(entry.items, {kind: 'thought', text: chunk})
+  endif
+  RenderChat()
+enddef
+
+export def AppendTool(title: string, kind: string): void
+  var entry = EnsureAssistantEntry()
+  add(entry.items, {
+    kind: 'tool',
+    title: title,
+    tool_kind: kind,
+    emoji: ToolEmoji(title, kind),
+  })
+  RenderChat()
 enddef
 
 export def AppendChunk(chunk: string): void
-  var bnr = EnsureChatBuf()
-  if !streaming_active
-    AppendLines(['', '### ✦ ' .. provider_label, ''])
-    streaming_active = true
-  endif
-  setbufvar(bnr, '&modifiable', 1)
-  var all = getbufline(bnr, 1, '$')
-  var last_idx = len(all)
-  var last_line = last_idx > 0 ? all[-1] : ''
-  var parts = split(chunk, "\n", true)
-  if len(parts) == 1
-    setbufline(bnr, max([1, last_idx]), last_line .. parts[0])
+  var entry = EnsureAssistantEntry()
+  streaming_active = true
+  if !empty(entry.items) && entry.items[-1].kind ==# 'text'
+    entry.items[-1].text ..= chunk
+    # Fast incremental append to buffer
+    var bnr = EnsureChatBuf()
+    setbufvar(bnr, '&modifiable', 1)
+    var all = getbufline(bnr, 1, '$')
+    var last_idx = len(all)
+    var last_line = last_idx > 0 ? all[-1] : ''
+    var parts = split(chunk, "\n", true)
+    if len(parts) == 1
+      setbufline(bnr, max([1, last_idx]), last_line .. parts[0])
+    else
+      setbufline(bnr, max([1, last_idx]), last_line .. parts[0])
+      appendbufline(bnr, max([1, last_idx]), parts[1 :])
+    endif
+    setbufvar(bnr, '&modifiable', 0)
+    ScrollChatToBottom()
   else
-    setbufline(bnr, max([1, last_idx]), last_line .. parts[0])
-    appendbufline(bnr, max([1, last_idx]), parts[1 :])
+    add(entry.items, {kind: 'text', text: chunk})
+    RenderChat()
   endif
-  setbufvar(bnr, '&modifiable', 0)
-  ScrollChatToBottom()
 enddef
 
 export def AppendNote(prefix: string, text: string): void
-  var bnr = EnsureChatBuf()
-  setbufvar(bnr, '&modifiable', 1)
-  var all = getbufline(bnr, 1, '$')
-  var last_idx = len(all)
-  if last_idx > 0 && !empty(all[-1])
-    appendbufline(bnr, last_idx, ['', '> ' .. prefix .. ' ' .. text, ''])
-  else
-    appendbufline(bnr, max([1, last_idx]), ['> ' .. prefix .. ' ' .. text, ''])
-  endif
-  setbufvar(bnr, '&modifiable', 0)
-  ScrollChatToBottom()
+  add(chat_entries, {type: 'note', icon: prefix, text: text})
+  RenderChat()
 enddef
 
 export def EndStream(): void
@@ -279,9 +419,10 @@ def SetDraftText(text: string): void
 enddef
 
 def RefreshHeaders(): void
-  var chat_title = printf(' ✦ aivim · %s · %s [%s] ', provider_label, status_text, current_mode)
+  var act_badge = show_activity ? '👁️ details' : '🙈 compact'
+  var chat_title = printf(' ✨ aivim · %s %s · %s · %s [%s] ', ProviderEmoji(provider_label), provider_label, status_text, act_badge, current_mode)
   var ctx = empty(selection_badge) ? '' : ('📎 ' .. selection_badge .. ' · ')
-  var input_title = printf(' %sCtrl-S / Normal <CR>: send · @: file · Ctrl-P: provider ', ctx)
+  var input_title = printf(' %s<C-s>/<CR>: send · @: file · <C-t>: %s · <C-p>: provider ', ctx, show_activity ? 'hide calls' : 'show calls')
 
   if chat_win > 0 && win_id2win(chat_win) > 0
     win_execute(chat_win, 'setlocal statusline=' .. escape(chat_title, ' |%'))
@@ -294,8 +435,8 @@ def RefreshHeaders(): void
   endif
   if popup_input_id > 0 && !empty(popup_getpos(popup_input_id))
     var p_title = empty(selection_badge)
-      ? ' Prompt (<CR>: send · <C-j>: newline · @: file · <C-o>: vsplit · <Esc>: close) '
-      : (' 📎 ' .. selection_badge .. ' · <CR>: send · @: file · <C-o>: vsplit ')
+      ? printf(' 💬 Prompt (<CR>: send · <C-j>: newline · @: file · <C-t>: %s · <C-o>: vsplit · <Esc>: close) ', show_activity ? 'hide' : 'details')
+      : (' 📎 ' .. selection_badge .. ' · <CR>: send · @: file · <C-t>: details · <C-o>: vsplit ')
     popup_setoptions(popup_input_id, {title: p_title})
   endif
 enddef
@@ -347,6 +488,8 @@ def SetupVsplitMappings(cbuf: number, ibuf: number): void
   if cwin > 0
     win_execute(cwin, 'nnoremap <silent> <buffer> q <Cmd>call aivim#ui#Close()<CR>')
     win_execute(cwin, 'nnoremap <silent> <buffer> i <Cmd>call aivim#ui#FocusInput()<CR>')
+    win_execute(cwin, 'nnoremap <silent> <buffer> t <Cmd>call aivim#ui#TriggerToggleActivity()<CR>')
+    win_execute(cwin, 'nnoremap <silent> <buffer> <C-t> <Cmd>call aivim#ui#TriggerToggleActivity()<CR>')
     win_execute(cwin, 'nnoremap <silent> <buffer> <C-c> <Cmd>call aivim#ui#TriggerCancel()<CR>')
     win_execute(cwin, 'nnoremap <silent> <buffer> <C-p> <Cmd>call aivim#ui#TriggerProvider()<CR>')
   endif
@@ -357,6 +500,8 @@ def SetupVsplitMappings(cbuf: number, ibuf: number): void
     win_execute(iwin, 'nnoremap <silent> <buffer> <CR> <Cmd>call aivim#ui#SubmitVsplit()<CR>')
     win_execute(iwin, 'nnoremap <silent> <buffer> <C-s> <Cmd>call aivim#ui#SubmitVsplit()<CR>')
     win_execute(iwin, 'inoremap <silent> <buffer> <C-s> <Esc><Cmd>call aivim#ui#SubmitVsplit()<CR>')
+    win_execute(iwin, 'nnoremap <silent> <buffer> <C-t> <Cmd>call aivim#ui#TriggerToggleActivity()<CR>')
+    win_execute(iwin, 'inoremap <silent> <buffer> <C-t> <Cmd>call aivim#ui#TriggerToggleActivity()<CR>')
     win_execute(iwin, 'nnoremap <silent> <buffer> <C-c> <Cmd>call aivim#ui#TriggerCancel()<CR>')
     win_execute(iwin, 'inoremap <silent> <buffer> <C-c> <Esc><Cmd>call aivim#ui#TriggerCancel()<CR>')
     win_execute(iwin, 'nnoremap <silent> <buffer> <C-p> <Cmd>call aivim#ui#TriggerProvider()<CR>')
@@ -408,6 +553,14 @@ enddef
 export def TriggerClearContext(): void
   if has_key(handlers, 'on_clear_context')
     handlers.on_clear_context()
+  endif
+enddef
+
+export def TriggerToggleActivity(): void
+  if has_key(handlers, 'on_toggle_activity')
+    handlers.on_toggle_activity()
+  else
+    ToggleActivity()
   endif
 enddef
 
@@ -594,6 +747,12 @@ def PopupInputFilter(id: number, key: string): bool
     return true
   endif
 
+  # Toggle tool calls & thoughts on Ctrl-T
+  if key ==# "\<C-t>"
+    TriggerToggleActivity()
+    return true
+  endif
+
   # Scroll chat
   if key ==# "\<PageUp>" || key ==# "\<C-b>"
     ScrollPopupChat(-10)
@@ -740,13 +899,13 @@ enddef
 export def PickProvider(entries: list<dict<any>>, active_id: string, OnPick: func(string): void): void
   var lines: list<string> = []
   for e in entries
-    var mark = e.id ==# active_id ? '●' : (e.installed ? '✓' : '✗')
-    var state = e.installed ? 'installé' : ('absent · ' .. e.install)
-    add(lines, printf(' %s %-14s (%s)  %s ', mark, e.label, e.id, state))
+    var mark = e.id ==# active_id ? '●' : (e.installed ? '✅' : '⚪')
+    var state = e.installed ? 'installed' : ('missing · ' .. e.install)
+    add(lines, printf(' %s %s %-14s (%s)  %s ', mark, ProviderEmoji(e.label), e.label, e.id, state))
   endfor
 
   popup_menu(lines, {
-    title: ' Choisir un provider ACP ',
+    title: ' 🔌 Choose ACP Provider ',
     border: [1, 1, 1, 1],
     borderchars: ['─', '│', '─', '│', '╭', '╮', '╯', '╰'],
     borderhighlight: ['AivimBorder'],
@@ -762,12 +921,12 @@ enddef
 
 export def AskPermission(summary: string, OnDecision: func(string): void): void
   var choices = [
-    ' ✓ Autoriser une fois ',
-    ' ★ Toujours autoriser (session) ',
-    ' ✗ Refuser ',
+    ' ✅ Allow once ',
+    ' ⭐ Always allow (session) ',
+    ' ❌ Reject ',
   ]
   popup_menu(choices, {
-    title: ' Permission ACP : ' .. summary .. ' ',
+    title: ' 🔐 ACP Permission : ' .. summary .. ' ',
     border: [1, 1, 1, 1],
     borderchars: ['─', '│', '─', '│', '╭', '╮', '╯', '╰'],
     borderhighlight: ['AivimInputBorder'],

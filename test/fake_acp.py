@@ -33,10 +33,15 @@ for raw in sys.stdin:
         params = msg.get("params", {})
         blocks = params.get("prompt", [])
         text = blocks[0].get("text", "") if blocks else ""
-        # Emit thought + tool call + permission request
+        # Emit thought + tool calls + permission request
         send({
             "method": "session/update",
-            "params": {"update": {"sessionUpdate": "agent_thought_chunk"}},
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "Checking files and references..."},
+                }
+            },
         })
         send({
             "method": "session/update",
@@ -44,8 +49,19 @@ for raw in sys.stdin:
                 "update": {
                     "sessionUpdate": "tool_call",
                     "toolCallId": "tc-1",
-                    "title": "Read file",
+                    "title": "File plugin/aivim.vim",
                     "kind": "read",
+                }
+            },
+        })
+        send({
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-2",
+                    "title": "rg -n 'AiToggle' plugin/",
+                    "kind": "search",
                 }
             },
         })

@@ -277,8 +277,17 @@ export class AcpClient
         endif
       endif
     elseif kind ==# 'agent_thought_chunk'
+      var content = get(update, 'content', {})
+      if type(content) == v:t_dict && get(content, 'type', '') ==# 'text'
+        var ttext = config.Str(get(content, 'text', ''))
+        if !empty(ttext) && has_key(this.callbacks, 'on_thought')
+          this.callbacks.on_thought(ttext)
+        endif
+      elseif has_key(this.callbacks, 'on_thought')
+        this.callbacks.on_thought('')
+      endif
       if has_key(this.callbacks, 'on_status')
-        this.callbacks.on_status('Réflexion…')
+        this.callbacks.on_status('💭 Thinking…')
       endif
     elseif kind ==# 'tool_call'
       var title = config.Str(get(update, 'title', ''))

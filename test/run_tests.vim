@@ -147,6 +147,22 @@ for expected_prop in ['aivim_md_h1', 'aivim_md_bold', 'aivim_md_italic', 'aivim_
   Assert(index(prop_types, expected_prop) >= 0, 'text property attached: ' .. expected_prop)
 endfor
 
+# Multibyte UTF-8 regression: inline spans after →, –, and accented chars must not shift or duplicate chars
+var mb_line1 = '1. `48435930f` → `3b3e41bb` (`refactor(api): remove HTTP rate limiting`)'
+var mb_p1 = markdown.ParseInline(mb_line1)
+Assert(mb_p1.text ==# '1. 48435930f → 3b3e41bb (refactor(api): remove HTTP rate limiting)', 'multibyte → preserves inline code spans: got ' .. mb_p1.text)
+Assert(len(mb_p1.spans) == 3, 'multibyte → produces 3 code spans')
+Assert(strpart(mb_p1.text, mb_p1.spans[1].col - 1, mb_p1.spans[1].len) ==# '3b3e41bb', 'second code span aligns to exact bytes after →')
+Assert(strpart(mb_p1.text, mb_p1.spans[2].col - 1, mb_p1.spans[2].len) ==# 'refactor(api): remove HTTP rate limiting', 'third code span aligns to exact bytes after →')
+
+var mb_line2 = 'Dec 9–10 refactors. Rebased `refactor/api` onto `origin/main` with **bold** and [README.md](https://example.com/README.md).'
+var mb_p2 = markdown.ParseInline(mb_line2)
+Assert(mb_p2.text ==# 'Dec 9–10 refactors. Rebased refactor/api onto origin/main with bold and README.md (https://example.com/README.md).', 'multibyte – preserves code, bold, and links: got ' .. mb_p2.text)
+
+var mb_line3 = 'Résumé → `été` et *déjà* dans `fichier.md`'
+var mb_p3 = markdown.ParseInline(mb_line3)
+Assert(mb_p3.text ==# 'Résumé → été et déjà dans fichier.md', 'accented French + → preserves inline spans: got ' .. mb_p3.text)
+
 # Verify chat buffer actually holds Vim 9 text properties
 ui.AppendChunk("\n\n**Rendered** `ok`")
 var chat_props = prop_list(1, {bufnr: ui.ChatBuf(), end_lnum: len(getbufline(ui.ChatBuf(), 1, '$'))})

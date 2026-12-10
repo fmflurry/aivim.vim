@@ -115,11 +115,11 @@ export def ParseInline(src: string): dict<any>
   var i = 0
 
   while i < n
-    var ch = src[i]
+    var ch = strpart(src, i, 1)
 
     # Backslash escape for markdown punctuation
-    if ch ==# '\' && i + 1 < n && src[i + 1] =~# '[\\`*_{}\[\]()#+\-.!~|]'
-      out ..= src[i + 1]
+    if ch ==# '\' && i + 1 < n && strpart(src, i + 1, 1) =~# '[\\`*_{}\[\]()#+\-.!~|]'
+      out ..= strpart(src, i + 1, 1)
       i += 2
       continue
     endif
@@ -127,7 +127,7 @@ export def ParseInline(src: string): dict<any>
     # Inline code: `...` or ``...``
     if ch ==# '`'
       var ticks = 1
-      while i + ticks < n && src[i + ticks] ==# '`'
+      while i + ticks < n && strpart(src, i + ticks, 1) ==# '`'
         ticks += 1
       endwhile
       var delim = repeat('`', ticks)
@@ -148,11 +148,11 @@ export def ParseInline(src: string): dict<any>
     endif
 
     # Link: [label](url) or image ![alt](url)
-    if ch ==# '[' || (ch ==# '!' && i + 1 < n && src[i + 1] ==# '[')
+    if ch ==# '[' || (ch ==# '!' && i + 1 < n && strpart(src, i + 1, 1) ==# '[')
       var is_img = ch ==# '!'
       var open_b = is_img ? i + 1 : i
       var close_b = stridx(src, ']', open_b + 1)
-      if close_b > open_b && close_b + 1 < n && src[close_b + 1] ==# '('
+      if close_b > open_b && close_b + 1 < n && strpart(src, close_b + 1, 1) ==# '('
         var close_p = stridx(src, ')', close_b + 2)
         if close_p > close_b + 2
           var label = strpart(src, open_b + 1, close_b - open_b - 1)
@@ -177,7 +177,7 @@ export def ParseInline(src: string): dict<any>
     endif
 
     # Bold + Italic: ***text***
-    if strpart(src, i, 3) ==# '***' && i + 3 < n && src[i + 3] !=# ' '
+    if strpart(src, i, 3) ==# '***' && i + 3 < n && strpart(src, i + 3, 1) !=# ' '
       var close_bi = stridx(src, '***', i + 3)
       if close_bi > i + 3
         var inner = ParseInline(strpart(src, i + 3, close_bi - (i + 3)))
@@ -195,12 +195,12 @@ export def ParseInline(src: string): dict<any>
     endif
 
     # Bold: **text** or __text__
-    if (strpart(src, i, 2) ==# '**' || strpart(src, i, 2) ==# '__') && i + 2 < n && src[i + 2] !=# ' '
+    if (strpart(src, i, 2) ==# '**' || strpart(src, i, 2) ==# '__') && i + 2 < n && strpart(src, i + 2, 1) !=# ' '
       var delim2 = strpart(src, i, 2)
-      var prev_ok = delim2 ==# '**' || i == 0 || src[i - 1] !~# '[A-Za-z0-9_]'
+      var prev_ok = delim2 ==# '**' || i == 0 || strpart(src, i - 1, 1) !~# '[A-Za-z0-9_]'
       if prev_ok
         var close_b2 = stridx(src, delim2, i + 2)
-        var next_ok = close_b2 > i + 2 && (delim2 ==# '**' || close_b2 + 2 >= n || src[close_b2 + 2] !~# '[A-Za-z0-9_]')
+        var next_ok = close_b2 > i + 2 && (delim2 ==# '**' || close_b2 + 2 >= n || strpart(src, close_b2 + 2, 1) !~# '[A-Za-z0-9_]')
         if next_ok
           var inner = ParseInline(strpart(src, i + 2, close_b2 - (i + 2)))
           var base_offset = strlen(out)
@@ -218,7 +218,7 @@ export def ParseInline(src: string): dict<any>
     endif
 
     # Strikethrough: ~~text~~
-    if strpart(src, i, 2) ==# '~~' && i + 2 < n && src[i + 2] !=# ' '
+    if strpart(src, i, 2) ==# '~~' && i + 2 < n && strpart(src, i + 2, 1) !=# ' '
       var close_st = stridx(src, '~~', i + 2)
       if close_st > i + 2
         var inner = ParseInline(strpart(src, i + 2, close_st - (i + 2)))
@@ -236,11 +236,11 @@ export def ParseInline(src: string): dict<any>
     endif
 
     # Italic: *text* or _text_ (word-boundary safe for _ so snake_case stays intact)
-    if (ch ==# '*' || ch ==# '_') && i + 1 < n && src[i + 1] !=# ' ' && src[i + 1] !=# ch
-      var prev_ok = ch ==# '*' || i == 0 || src[i - 1] !~# '[A-Za-z0-9_]'
+    if (ch ==# '*' || ch ==# '_') && i + 1 < n && strpart(src, i + 1, 1) !=# ' ' && strpart(src, i + 1, 1) !=# ch
+      var prev_ok = ch ==# '*' || i == 0 || strpart(src, i - 1, 1) !~# '[A-Za-z0-9_]'
       if prev_ok
         var close_it = stridx(src, ch, i + 1)
-        var next_ok = close_it > i + 1 && src[close_it - 1] !=# ' ' && (ch ==# '*' || close_it + 1 >= n || src[close_it + 1] !~# '[A-Za-z0-9_]')
+        var next_ok = close_it > i + 1 && strpart(src, close_it - 1, 1) !=# ' ' && (ch ==# '*' || close_it + 1 >= n || strpart(src, close_it + 1, 1) !~# '[A-Za-z0-9_]')
         if next_ok
           var inner = ParseInline(strpart(src, i + 1, close_it - (i + 1)))
           var base_offset = strlen(out)

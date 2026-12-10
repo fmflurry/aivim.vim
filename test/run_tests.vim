@@ -21,6 +21,8 @@ g:aivim_custom_provider = {
 }
 g:aivim_provider = 'custom'
 g:aivim_permissions = 'auto'
+var tmp_history_dir = tempname() .. '_aivim_history'
+g:aivim_history_dir = tmp_history_dir
 
 execute 'source ' .. fnameescape(root .. '/plugin/aivim.vim')
 
@@ -29,6 +31,7 @@ import autoload 'aivim/context.vim'
 import autoload 'aivim/session.vim'
 import autoload 'aivim/ui.vim'
 import autoload 'aivim/markdown.vim'
+import autoload 'aivim/history.vim'
 
 # 1. Providers catalog check
 var list = providers.List()
@@ -148,12 +151,51 @@ endfor
 ui.AppendChunk("\n\n**Rendered** `ok`")
 var chat_props = prop_list(1, {bufnr: ui.ChatBuf(), end_lnum: len(getbufline(ui.ChatBuf(), 1, '$'))})
 Assert(!empty(chat_props), 'chat buffer has Vim 9 text properties applied')
+
+# 6. Past sessions persistence, reopen, picker dialog, and deletion
+var saved_id = session.CurrentSessionId()
+Assert(!empty(saved_id), 'current session received an id')
+var hist_list = history.List(20)
+Assert(len(hist_list) == 1, 'history.List() contains 1 saved session (got ' .. len(hist_list) .. ')')
+Assert(hist_list[0].id ==# saved_id, 'saved session id matches current session')
+Assert(hist_list[0].title =~# 'Explique @current', 'saved session title matches first user prompt')
+Assert(hist_list[0].turns == 1, 'saved session reports 1 turn')
+
+# Start a new session and verify chat cleared
+session.NewSession()
+Assert(empty(session.CurrentSessionId()), 'NewSession resets current session id')
+var cleared_chat = join(getbufline(ui.ChatBuf(), 1, '$'), "\n")
+Assert(cleared_chat !~# 'OK(opt-always):', 'NewSession clears previous messages')
+
+# Open the Past Sessions popup dialog and verify it renders the saved session
+var picker_id = session.PickSession()
+Assert(picker_id > 0 && !empty(popup_getpos(picker_id)), 'PickSession opens floating dialog')
+var picker_text = join(getbufline(winbufnr(picker_id), 1, '$'), "\n")
+Assert(picker_text =~# 'Explique @current', 'PickSession dialog lists saved session title')
+ui.CloseSessionPicker()
+Assert(empty(popup_getpos(picker_id)), 'CloseSessionPicker closes floating dialog')
+
+# Reopen the saved session and verify chat content is restored
+var reopened = session.OpenSession(saved_id)
+Assert(reopened, 'OpenSession returns true for saved session')
+Assert(session.CurrentSessionId() ==# saved_id, 'OpenSession restores current session id')
+var restored_chat = join(getbufline(ui.ChatBuf(), 1, '$'), "\n")
+Assert(restored_chat =~# 'OK(opt-always):', 'OpenSession restores previous assistant reply')
+Assert(restored_chat =~# 'Explique @current', 'OpenSession restores previous user prompt')
+
+# Delete the session and verify removal
+Assert(history.Delete(saved_id), 'history.Delete returns true')
+Assert(empty(history.List(20)), 'history.List is empty after deletion')
+
 ui.Close()
 
 # Cleanup
 var c = session.GetClient()
 if c != null_object
   c.Stop()
+endif
+if isdirectory(tmp_history_dir)
+  delete(tmp_history_dir, 'rf')
 endif
 
 if !empty(failures)

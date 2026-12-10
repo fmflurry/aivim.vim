@@ -13,6 +13,9 @@ export class AcpClient
   var next_id: number = 1
   var pending: dict<any> = {}
   var session_id: string = ''
+  var resume_session_id: string = ''
+  var resumed: bool = false
+  var replaying: bool = false
   var initialized: bool = false
   var init_result: dict<any> = {}
   var stderr_tail: list<string> = []
@@ -86,6 +89,22 @@ export class AcpClient
     this._FailPending('Session arrêtée')
   enddef
 
+  def SetResumeSession(sid: string): void
+    this.resume_session_id = sid
+    this.resumed = false
+  enddef
+
+  def _SupportsLoadSession(): bool
+    if type(this.init_result) != v:t_dict
+      return false
+    endif
+    var caps = get(this.init_result, 'agentCapabilities', {})
+    if type(caps) != v:t_dict
+      return false
+    endif
+    return !empty(get(caps, 'loadSession', false))
+  enddef
+
   def EnsureReady(OnReady: func(): void, OnError: func(string): void): void
     if !this.IsAlive()
       if !this.Start()
@@ -99,7 +118,7 @@ export class AcpClient
       return
     endif
 
-    var CreateSession = () => {
+    var StartNewSession = () => {
       var sess_params = {cwd: this.cwd, mcpServers: []}
       this.Request('session/new', sess_params, (res) => {
         if type(res) != v:t_dict || empty(get(res, 'sessionId', ''))
@@ -107,10 +126,33 @@ export class AcpClient
           return
         endif
         this.session_id = config.Str(res.sessionId)
+        this.resumed = false
         OnReady()
       }, (err) => {
         OnError(err)
       })
+    }
+
+    var CreateSession = () => {
+      if !empty(this.resume_session_id) && this._SupportsLoadSession()
+        var target_sid = this.resume_session_id
+        this.replaying = true
+        this.Request('session/load', {sessionId: target_sid, cwd: this.cwd, mcpServers: []}, (_res) => {
+          this.replaying = false
+          this.session_id = target_sid
+          this.resume_session_id = ''
+          this.resumed = true
+          OnReady()
+        }, (_err) => {
+          this.replaying = false
+          this.resume_session_id = ''
+          this.resumed = false
+          StartNewSession()
+        })
+      else
+        this.resume_session_id = ''
+        StartNewSession()
+      endif
     }
 
     if !this.initialized
@@ -260,6 +302,9 @@ export class AcpClient
   enddef
 
   def _HandleNotification(method: string, params: any): void
+    if this.replaying
+      return
+    endif
     if method !=# 'session/update' || type(params) != v:t_dict
       return
     endif

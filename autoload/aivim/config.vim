@@ -58,6 +58,19 @@ export def ShowActivity(): bool
   return !empty(Get('show_activity', false))
 enddef
 
+export def HistoryDir(): string
+  var custom = Str(Get('history_dir', ''))
+  if !empty(custom)
+    return expand(custom)
+  endif
+  var xdg = empty($XDG_DATA_HOME) ? expand('~/.local/share') : expand($XDG_DATA_HOME)
+  return xdg .. '/aivim/sessions'
+enddef
+
+export def MaxHistory(): number
+  return max([5, str2nr(string(Get('max_history', 50)))])
+enddef
+
 export def Debug(): bool
   return !empty(Get('debug', false))
 enddef

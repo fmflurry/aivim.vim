@@ -7,6 +7,7 @@ import './providers.vim'
 import './acp.vim'
 import './context.vim'
 import './ui.vim'
+import './history.vim'
 
 var client: acp.AcpClient = null_object
 var active_provider: dict<any> = {}
@@ -15,6 +16,10 @@ var source_buf: number = -1
 var selection: dict<any> = {}
 var busy: bool = false
 var initialized_ui: bool = false
+var current_session_id: string = ''
+var current_created_at: number = 0
+var resume_acp_session_id: string = ''
+var needs_replay_context: bool = false
 
 def EnsureInit(): void
   if initialized_ui
@@ -28,7 +33,91 @@ def EnsureInit(): void
     on_pick_provider: () => PickProvider(),
     on_clear_context: () => ClearContext(),
     on_toggle_activity: () => ToggleActivity(),
+    on_pick_session: () => {
+      PickSession()
+    },
   })
+enddef
+
+def HasUserMessages(entries: list<dict<any>>): bool
+  for e in entries
+    if type(e) == v:t_dict && get(e, 'type', '') ==# 'user'
+      return true
+    endif
+  endfor
+  return false
+enddef
+
+def SessionTitle(entries: list<dict<any>>): string
+  for e in entries
+    if type(e) == v:t_dict && get(e, 'type', '') ==# 'user'
+      var t = ui.Truncate(config.Str(get(e, 'text', '')), 64)
+      if !empty(t)
+        return t
+      endif
+    endif
+  endfor
+  return 'Untitled session'
+enddef
+
+def PersistCurrentSession(): void
+  var entries = ui.GetEntries()
+  if !HasUserMessages(entries)
+    return
+  endif
+  if empty(current_session_id)
+    current_session_id = history.NewId()
+    current_created_at = localtime()
+  endif
+  var acp_sid = (client != null_object && !empty(client.session_id))
+    ? client.session_id
+    : resume_acp_session_id
+  history.Save({
+    id: current_session_id,
+    title: SessionTitle(entries),
+    provider_id: config.Str(get(active_provider, 'id', '')),
+    provider_label: config.Str(get(active_provider, 'label', 'ACP')),
+    cwd: empty(active_cwd) ? getcwd() : active_cwd,
+    acp_session_id: acp_sid,
+    created_at: current_created_at > 0 ? current_created_at : localtime(),
+    updated_at: localtime(),
+    entries: entries,
+  })
+enddef
+
+def BuildReplayTranscript(entries: list<dict<any>>): string
+  var parts: list<string> = []
+  for e in entries
+    if type(e) != v:t_dict
+      continue
+    endif
+    var etype = get(e, 'type', '')
+    if etype ==# 'user'
+      var txt = trim(config.Str(get(e, 'text', '')))
+      if !empty(txt)
+        add(parts, 'User: ' .. txt)
+      endif
+    elseif etype ==# 'assistant'
+      var chunks: list<string> = []
+      for item in get(e, 'items', [])
+        if type(item) == v:t_dict && get(item, 'kind', '') ==# 'text'
+          add(chunks, config.Str(get(item, 'text', '')))
+        endif
+      endfor
+      var joined = trim(join(chunks, "\n"))
+      if !empty(joined)
+        add(parts, 'Assistant: ' .. joined)
+      endif
+    endif
+  endfor
+  if empty(parts)
+    return ''
+  endif
+  var full = join(parts, "\n\n")
+  if strlen(full) > 6000
+    full = "…(earlier messages omitted)…\n\n" .. strpart(full, strlen(full) - 5900)
+  endif
+  return "[Previous conversation transcript]\n" .. full .. "\n[End of previous transcript]\n\n"
 enddef
 
 def SyncMeta(status: string): void
@@ -161,24 +250,51 @@ export def Send(user_text: string): void
     return
   endif
 
+  var prior_entries = needs_replay_context ? ui.GetEntries() : []
   var built = context.BuildPrompt(user_text, selection, source_buf, active_cwd)
   ui.AppendUserMessage(user_text, built.refs)
+  PersistCurrentSession()
   # Clear one-shot visual selection once sent
   selection = {}
   busy = true
   SyncMeta('🔌 Connecting…')
 
   var c = EnsureClient()
-  c.Prompt(built.prompt, (_res) => {
-    busy = false
-    ui.EndStream()
-    SyncMeta('✅ Ready')
-    silent! checktime
+  if !empty(resume_acp_session_id) && empty(c.session_id)
+    c.SetResumeSession(resume_acp_session_id)
+  endif
+
+  c.EnsureReady(() => {
+    var prompt_text = built.prompt
+    if needs_replay_context
+      needs_replay_context = false
+      resume_acp_session_id = ''
+      if !c.resumed
+        var recap = BuildReplayTranscript(prior_entries)
+        if !empty(recap)
+          prompt_text = recap .. prompt_text
+        endif
+      endif
+    endif
+    c.Prompt(prompt_text, (_res) => {
+      busy = false
+      ui.EndStream()
+      SyncMeta('✅ Ready')
+      PersistCurrentSession()
+      silent! checktime
+    }, (err) => {
+      busy = false
+      ui.EndStream()
+      SyncMeta('❌ Error')
+      ui.AppendNote('❌', err)
+      PersistCurrentSession()
+    })
   }, (err) => {
     busy = false
     ui.EndStream()
     SyncMeta('❌ Error')
     ui.AppendNote('❌', err)
+    PersistCurrentSession()
   })
 enddef
 
@@ -189,23 +305,103 @@ export def Cancel(): void
     ui.EndStream()
     SyncMeta('⏹️ Cancelled')
     ui.AppendNote('⏹️', 'Turn cancelled.')
+    PersistCurrentSession()
   endif
 enddef
 
 export def NewSession(): void
   EnsureInit()
   CaptureSource()
+  PersistCurrentSession()
   if client != null_object
     client.Stop()
     client = null_object
   endif
   busy = false
   selection = {}
+  current_session_id = ''
+  current_created_at = 0
+  resume_acp_session_id = ''
+  needs_replay_context = false
   SyncMeta('✅ Ready')
   ui.ClearChat()
   if !ui.IsOpen()
     ui.Open(true)
   endif
+enddef
+
+export def OpenSession(id: string): bool
+  EnsureInit()
+  var rec = history.Load(id)
+  if empty(rec)
+    return false
+  endif
+  if busy
+    Cancel()
+  endif
+  if !empty(current_session_id) && current_session_id !=# id
+    PersistCurrentSession()
+  endif
+  if client != null_object
+    client.Stop()
+    client = null_object
+  endif
+
+  current_session_id = config.Str(rec.id)
+  current_created_at = str2nr(string(get(rec, 'created_at', localtime())))
+  var saved_cwd = config.Str(get(rec, 'cwd', ''))
+  if !empty(saved_cwd) && isdirectory(saved_cwd)
+    active_cwd = saved_cwd
+  else
+    CaptureSource()
+  endif
+  var saved_pid = config.Str(get(rec, 'provider_id', ''))
+  if !empty(saved_pid)
+    var found = providers.Get(saved_pid)
+    if !empty(found)
+      active_provider = found
+    endif
+  endif
+
+  resume_acp_session_id = config.Str(get(rec, 'acp_session_id', ''))
+  needs_replay_context = true
+  busy = false
+  selection = {}
+  SyncMeta('✅ Ready')
+  var entries = get(rec, 'entries', [])
+  ui.SetEntries(type(entries) == v:t_list ? entries : [])
+  if !ui.IsOpen()
+    ui.Open(true)
+  endif
+  return true
+enddef
+
+export def PickSession(): number
+  EnsureInit()
+  CaptureSource()
+  PersistCurrentSession()
+  var sessions = history.List(30)
+  return ui.PickSession(
+    sessions,
+    current_session_id,
+    (picked_id) => {
+      OpenSession(picked_id)
+    },
+    (del_id) => {
+      history.Delete(del_id)
+      if del_id ==# current_session_id
+        current_session_id = ''
+        current_created_at = 0
+      endif
+    },
+    () => {
+      NewSession()
+    }
+  )
+enddef
+
+export def CurrentSessionId(): string
+  return current_session_id
 enddef
 
 export def ToggleMode(): void

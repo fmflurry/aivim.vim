@@ -31,6 +31,8 @@ command! -nargs=? -complete=customlist,ProviderComplete AiProvider {
 }
 command! AiCancel session.Cancel()
 command! AiNew session.NewSession()
+command! AiSessions session.PickSession()
+command! AiHistory session.PickSession()
 command! AiClearContext session.ClearContext()
 command! AiToggleActivity session.ToggleActivity()
 command! AiActivity session.ToggleActivity()
@@ -41,5 +43,6 @@ if !get(g:, 'aivim_no_default_maps', 0)
   nnoremap <silent> <leader>am <Cmd>AiMode<CR>
   nnoremap <silent> <leader>ap <Cmd>AiProvider<CR>
   nnoremap <silent> <leader>an <Cmd>AiNew<CR>
+  nnoremap <silent> <leader>as <Cmd>AiSessions<CR>
   nnoremap <silent> <leader>at <Cmd>AiToggleActivity<CR>
 endif

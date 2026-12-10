@@ -8,6 +8,7 @@ import './config.vim'
 import './context.vim'
 import './complete.vim'
 import './markdown.vim'
+import './history.vim'
 
 var chat_buf: number = -1
 var input_buf: number = -1
@@ -24,6 +25,7 @@ var popup_col: number = 0
 var popup_complete_items: list<dict<string>> = []
 var popup_complete_idx: number = 0
 var popup_complete_start: number = -1
+var session_picker_id: number = -1
 
 var current_mode: string = 'vsplit'
 var provider_label: string = 'ACP'
@@ -289,6 +291,16 @@ export def ClearChat(): void
   RenderChat()
 enddef
 
+export def GetEntries(): list<dict<any>>
+  return deepcopy(chat_entries)
+enddef
+
+export def SetEntries(entries: list<dict<any>>): void
+  chat_entries = deepcopy(entries)
+  streaming_active = false
+  RenderChat()
+enddef
+
 export def AppendUserMessage(text: string, refs: list<string>): void
   streaming_active = true
   add(chat_entries, {type: 'user', text: text, refs: refs})
@@ -454,7 +466,7 @@ def RefreshHeaders(): void
   var act_badge = show_activity ? '👁️ details' : '🙈 compact'
   var chat_title = printf(' ✨ aivim · %s %s · %s · %s [%s] ', ProviderEmoji(provider_label), provider_label, status_text, act_badge, current_mode)
   var ctx = empty(selection_badge) ? '' : ('📎 ' .. selection_badge .. ' · ')
-  var input_title = printf(' %s<C-s>/<CR>: send · @: file · <C-t>: %s · <C-p>: provider ', ctx, show_activity ? 'hide calls' : 'show calls')
+  var input_title = printf(' %s<C-s>/<CR>: send · @: file · <C-t>: %s · <C-r>: sessions · <C-p>: provider ', ctx, show_activity ? 'hide calls' : 'show calls')
 
   if chat_win > 0 && win_id2win(chat_win) > 0
     win_execute(chat_win, 'setlocal statusline=' .. escape(chat_title, ' |%'))
@@ -467,8 +479,8 @@ def RefreshHeaders(): void
   endif
   if popup_input_id > 0 && !empty(popup_getpos(popup_input_id))
     var p_title = empty(selection_badge)
-      ? printf(' 💬 Prompt (<CR>: send · <C-j>: newline · @: file · <C-t>: %s · <C-o>: vsplit · <Esc>: close) ', show_activity ? 'hide' : 'details')
-      : (' 📎 ' .. selection_badge .. ' · <CR>: send · @: file · <C-t>: details · <C-o>: vsplit ')
+      ? printf(' 💬 Prompt (<CR>: send · <C-j>: newline · @: file · <C-t>: %s · <C-r>: sessions · <C-o>: vsplit · <Esc>: close) ', show_activity ? 'hide' : 'details')
+      : (' 📎 ' .. selection_badge .. ' · <CR>: send · @: file · <C-r>: sessions · <C-o>: vsplit ')
     popup_setoptions(popup_input_id, {title: p_title})
   endif
 enddef
@@ -522,6 +534,8 @@ def SetupVsplitMappings(cbuf: number, ibuf: number): void
     win_execute(cwin, 'nnoremap <silent> <buffer> i <Cmd>call aivim#ui#FocusInput()<CR>')
     win_execute(cwin, 'nnoremap <silent> <buffer> t <Cmd>call aivim#ui#TriggerToggleActivity()<CR>')
     win_execute(cwin, 'nnoremap <silent> <buffer> <C-t> <Cmd>call aivim#ui#TriggerToggleActivity()<CR>')
+    win_execute(cwin, 'nnoremap <silent> <buffer> s <Cmd>call aivim#ui#TriggerSessions()<CR>')
+    win_execute(cwin, 'nnoremap <silent> <buffer> <C-r> <Cmd>call aivim#ui#TriggerSessions()<CR>')
     win_execute(cwin, 'nnoremap <silent> <buffer> <C-c> <Cmd>call aivim#ui#TriggerCancel()<CR>')
     win_execute(cwin, 'nnoremap <silent> <buffer> <C-p> <Cmd>call aivim#ui#TriggerProvider()<CR>')
   endif
@@ -534,6 +548,8 @@ def SetupVsplitMappings(cbuf: number, ibuf: number): void
     win_execute(iwin, 'inoremap <silent> <buffer> <C-s> <Esc><Cmd>call aivim#ui#SubmitVsplit()<CR>')
     win_execute(iwin, 'nnoremap <silent> <buffer> <C-t> <Cmd>call aivim#ui#TriggerToggleActivity()<CR>')
     win_execute(iwin, 'inoremap <silent> <buffer> <C-t> <Cmd>call aivim#ui#TriggerToggleActivity()<CR>')
+    win_execute(iwin, 'nnoremap <silent> <buffer> <C-r> <Cmd>call aivim#ui#TriggerSessions()<CR>')
+    win_execute(iwin, 'inoremap <silent> <buffer> <C-r> <Esc><Cmd>call aivim#ui#TriggerSessions()<CR>')
     win_execute(iwin, 'nnoremap <silent> <buffer> <C-c> <Cmd>call aivim#ui#TriggerCancel()<CR>')
     win_execute(iwin, 'inoremap <silent> <buffer> <C-c> <Esc><Cmd>call aivim#ui#TriggerCancel()<CR>')
     win_execute(iwin, 'nnoremap <silent> <buffer> <C-p> <Cmd>call aivim#ui#TriggerProvider()<CR>')
@@ -593,6 +609,12 @@ export def TriggerToggleActivity(): void
     handlers.on_toggle_activity()
   else
     ToggleActivity()
+  endif
+enddef
+
+export def TriggerSessions(): void
+  if has_key(handlers, 'on_pick_session')
+    handlers.on_pick_session()
   endif
 enddef
 
@@ -785,6 +807,13 @@ def PopupInputFilter(id: number, key: string): bool
     return true
   endif
 
+  # Open past sessions dialog on Ctrl-R
+  if key ==# "\<C-r>"
+    ClosePopupMenu()
+    TriggerSessions()
+    return true
+  endif
+
   # Scroll chat
   if key ==# "\<PageUp>" || key ==# "\<C-b>"
     ScrollPopupChat(-10)
@@ -949,6 +978,156 @@ export def PickProvider(entries: list<dict<any>>, active_id: string, OnPick: fun
       endif
     },
   })
+enddef
+
+export def CloseSessionPicker(): void
+  if session_picker_id > 0 && !empty(popup_getpos(session_picker_id))
+    popup_close(session_picker_id)
+  endif
+  session_picker_id = -1
+enddef
+
+def PadRight(text: string, width: number): string
+  var dw = strdisplaywidth(text)
+  if dw >= width
+    return text
+  endif
+  return text .. repeat(' ', width - dw)
+enddef
+
+def FormatSessionRow(s: dict<any>, active_id: string, title_w: number): string
+  var mark = s.id ==# active_id ? '●' : ' '
+  var emoji = ProviderEmoji(get(s, 'provider_label', 'ACP'))
+  var title = PadRight(Truncate(get(s, 'title', 'Untitled session'), title_w), title_w)
+  var turns = str2nr(string(get(s, 'turns', 0)))
+  var turns_str = printf('%2d💬', turns)
+  var proj = empty(get(s, 'cwd', '')) ? '' : fnamemodify(s.cwd, ':t')
+  var proj_str = empty(proj) ? '' : ('📁 ' .. PadRight(Truncate(proj, 16), 16))
+  var when = history.FormatRelativeTime(str2nr(string(get(s, 'updated_at', 0))))
+  return printf(' %s %s %s  %s  %s  %s ', mark, emoji, title, turns_str, proj_str, when)
+enddef
+
+export def PickSession(
+  sessions_in: list<dict<any>>,
+  active_id: string,
+  OnPick: func(string): void,
+  OnDelete: func(string): void,
+  OnNew: func(): void
+): number
+  CloseSessionPicker()
+
+  var items = copy(sessions_in)
+  var sel_idx = 0
+  for i in range(len(items))
+    if items[i].id ==# active_id
+      sel_idx = i
+      break
+    endif
+  endfor
+
+  var width = max([64, min([106, float2nr(&columns * 0.80)])])
+  var title_w = max([22, width - 44])
+  var max_h = max([6, min([18, float2nr(&lines * 0.55)])])
+
+  var BuildLines = (): list<string> => {
+    if empty(items)
+      return ['  📭 No past sessions yet. Press n to start a new session, or Esc to close.']
+    endif
+    var rows: list<string> = []
+    for s in items
+      add(rows, FormatSessionRow(s, active_id, title_w))
+    endfor
+    return rows
+  }
+
+  var SyncCursor = (id: number) => {
+    if id <= 0 || empty(popup_getpos(id))
+      return
+    endif
+    var line_no = empty(items) ? 1 : (sel_idx + 1)
+    win_execute(id, 'silent! cursor(' .. line_no .. ', 1)')
+    redraw
+  }
+
+  var Refresh = (id: number) => {
+    if id <= 0 || empty(popup_getpos(id))
+      return
+    endif
+    if sel_idx >= len(items)
+      sel_idx = max([0, len(items) - 1])
+    endif
+    popup_settext(id, BuildLines())
+    SyncCursor(id)
+  }
+
+  var Filter = (id: number, key: string): bool => {
+    if key ==# "\<Esc>" || key ==# 'q'
+      CloseSessionPicker()
+      return true
+    endif
+    if key ==# 'n'
+      CloseSessionPicker()
+      OnNew()
+      return true
+    endif
+    if empty(items)
+      if key ==# "\<CR>"
+        CloseSessionPicker()
+      endif
+      return true
+    endif
+    if key ==# 'j' || key ==# "\<Down>" || key ==# "\<C-n>"
+      sel_idx = (sel_idx + 1) % len(items)
+      SyncCursor(id)
+      return true
+    elseif key ==# 'k' || key ==# "\<Up>" || key ==# "\<C-p>"
+      sel_idx = (sel_idx - 1 + len(items)) % len(items)
+      SyncCursor(id)
+      return true
+    elseif key ==# 'G'
+      sel_idx = len(items) - 1
+      SyncCursor(id)
+      return true
+    elseif key ==# 'g'
+      sel_idx = 0
+      SyncCursor(id)
+      return true
+    elseif key ==# "\<CR>"
+      var picked = items[sel_idx].id
+      CloseSessionPicker()
+      OnPick(picked)
+      return true
+    elseif key ==# 'd' || key ==# 'x' || key ==# "\<Del>"
+      var target = items[sel_idx].id
+      remove(items, sel_idx)
+      OnDelete(target)
+      Refresh(id)
+      return true
+    endif
+    return true
+  }
+
+  var initial_lines = BuildLines()
+  var pop_h = max([3, min([max_h, len(initial_lines)])])
+  session_picker_id = popup_create(initial_lines, {
+    title: ' 📜 Past Sessions (<CR>: open · d: delete · n: new · q/<Esc>: close) ',
+    minwidth: width,
+    maxwidth: width,
+    minheight: pop_h,
+    maxheight: max_h,
+    border: [1, 1, 1, 1],
+    borderchars: ['─', '│', '─', '│', '╭', '╮', '╯', '╰'],
+    borderhighlight: ['AivimInputBorder'],
+    padding: [0, 1, 0, 1],
+    cursorline: true,
+    scrollbar: true,
+    wrap: false,
+    zindex: 105,
+    mapping: false,
+    filter: Filter,
+  })
+  SyncCursor(session_picker_id)
+  return session_picker_id
 enddef
 
 export def AskPermission(summary: string, OnDecision: func(string): void): void

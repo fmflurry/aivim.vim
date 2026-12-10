@@ -7,6 +7,7 @@ vim9script
 import './config.vim'
 import './context.vim'
 import './complete.vim'
+import './markdown.vim'
 
 var chat_buf: number = -1
 var input_buf: number = -1
@@ -116,13 +117,15 @@ def EnsureChatBuf(): number
   if chat_buf > 0 && bufexists(chat_buf)
     return chat_buf
   endif
+  markdown.EnsureHighlights()
   chat_buf = bufadd('[aivim-chat]')
   bufload(chat_buf)
   setbufvar(chat_buf, '&buftype', 'nofile')
   setbufvar(chat_buf, '&bufhidden', 'hide')
   setbufvar(chat_buf, '&swapfile', 0)
   setbufvar(chat_buf, '&buflisted', 0)
-  setbufvar(chat_buf, '&filetype', 'markdown')
+  setbufvar(chat_buf, '&filetype', 'aivim-chat')
+  setbufvar(chat_buf, '&syntax', 'off')
   setbufvar(chat_buf, '&modifiable', 0)
   return chat_buf
 enddef
@@ -141,7 +144,46 @@ def EnsureInputBuf(): number
   return input_buf
 enddef
 
-def RenderActivitySummary(tools: number, thoughts: number): string
+def ChatRenderWidth(): number
+  if chat_win > 0 && win_id2win(chat_win) > 0
+    return max([36, winwidth(chat_win) - 2])
+  endif
+  if popup_chat_id > 0 && !empty(popup_getpos(popup_chat_id))
+    return max([36, get(popup_getpos(popup_chat_id), 'core_width', 76) - 2])
+  endif
+  return max([36, config.SplitWidth() - 2])
+enddef
+
+def AddStyledLine(lines: list<string>, props: list<dict<any>>, text: string, ptype: string): void
+  add(lines, text)
+  if strlen(text) > 0 && !empty(ptype)
+    add(props, {lnum: len(lines), col: 1, len: strlen(text), type: ptype})
+  endif
+enddef
+
+def AddBarLine(lines: list<string>, props: list<dict<any>>, text: string, text_type: string): void
+  var prefix = '│ '
+  var full = prefix .. text
+  add(lines, full)
+  var lnum = len(lines)
+  add(props, {lnum: lnum, col: 1, len: strlen('│'), type: 'aivim_md_quote_bar'})
+  if strlen(text) > 0 && !empty(text_type)
+    add(props, {lnum: lnum, col: strlen(prefix) + 1, len: strlen(text), type: text_type})
+  endif
+enddef
+
+def AppendMarkdownBlock(lines: list<string>, props: list<dict<any>>, text: string, width: number): void
+  var rendered = markdown.Render(text, width)
+  var base = len(lines)
+  for l in rendered.lines
+    add(lines, l)
+  endfor
+  for p in rendered.props
+    add(props, {lnum: base + p.lnum, col: p.col, len: p.len, type: p.type})
+  endfor
+enddef
+
+def RenderActivitySummaryText(tools: number, thoughts: number): string
   var parts: list<string> = []
   if tools > 0
     add(parts, printf('🧰 %d %s', tools, tools == 1 ? 'tool call' : 'tool calls'))
@@ -149,29 +191,31 @@ def RenderActivitySummary(tools: number, thoughts: number): string
   if thoughts > 0
     add(parts, '💭 thinking')
   endif
-  return '> ▸ ' .. join(parts, ' · ') .. '  (t / <C-t> to show)'
+  return '▸ ' .. join(parts, ' · ') .. '  (t / <C-t> to show)'
 enddef
 
 def RenderChat(): void
   var bnr = EnsureChatBuf()
-  var lines: list<string> = [
-    '✨ aivim · ' .. ProviderEmoji(provider_label) .. ' ' .. provider_label,
-    '💡 Ask a question or request a refactor. Use @current or @{file} for context.',
-  ]
+  var w = ChatRenderWidth()
+  var bar_w = max([24, min([60, w - 4])])
+  var lines: list<string> = []
+  var props: list<dict<any>> = []
+
+  AddStyledLine(lines, props, '✨ aivim · ' .. ProviderEmoji(provider_label) .. ' ' .. provider_label, 'aivim_md_role_assistant')
+  AddStyledLine(lines, props, '💡 Ask a question or request a refactor. Use @current or @{file} for context.', 'aivim_md_meta')
 
   for entry in chat_entries
     if entry.type ==# 'user'
       add(lines, '')
-      add(lines, '### 👤 You')
+      AddStyledLine(lines, props, repeat('─', bar_w), 'aivim_md_rule')
+      AddStyledLine(lines, props, '👤 You', 'aivim_md_role_user')
       if !empty(entry.refs)
-        add(lines, '> 📎 ' .. join(entry.refs, ' · '))
+        AddBarLine(lines, props, '📎 ' .. join(entry.refs, ' · '), 'aivim_md_meta')
       endif
-      for l in split(entry.text, "\n", true)
-        add(lines, l)
-      endfor
+      AppendMarkdownBlock(lines, props, entry.text, w)
     elseif entry.type ==# 'assistant'
       add(lines, '')
-      add(lines, '### ' .. ProviderEmoji(entry.provider) .. ' ' .. entry.provider)
+      AddStyledLine(lines, props, ProviderEmoji(entry.provider) .. ' ' .. entry.provider, 'aivim_md_role_assistant')
       var pending_tools = 0
       var pending_thoughts = 0
       var had_content = false
@@ -183,14 +227,14 @@ def RenderChat(): void
               if !empty(cleaned)
                 var tlines = split(cleaned, "\n", true)
                 for idx in range(len(tlines))
-                  var pfx = idx == 0 ? '> 💭 ' : '>    '
-                  add(lines, pfx .. tlines[idx])
+                  var pfx = idx == 0 ? '💭 ' : '   '
+                  AddBarLine(lines, props, pfx .. tlines[idx], 'aivim_md_activity')
                 endfor
               else
-                add(lines, '> 💭 Thinking…')
+                AddBarLine(lines, props, '💭 Thinking…', 'aivim_md_activity')
               endif
             else
-              add(lines, '> ' .. item.emoji .. ' ' .. item.title)
+              AddBarLine(lines, props, item.emoji .. ' ' .. item.title, 'aivim_md_activity')
             endif
             had_content = true
           else
@@ -202,7 +246,7 @@ def RenderChat(): void
           endif
         else
           if !show_activity && (pending_tools > 0 || pending_thoughts > 0)
-            add(lines, RenderActivitySummary(pending_tools, pending_thoughts))
+            AddBarLine(lines, props, RenderActivitySummaryText(pending_tools, pending_thoughts), 'aivim_md_activity')
             pending_tools = 0
             pending_thoughts = 0
             had_content = true
@@ -210,24 +254,24 @@ def RenderChat(): void
           if had_content
             add(lines, '')
           endif
-          for l in split(item.text, "\n", true)
-            add(lines, l)
-          endfor
+          AppendMarkdownBlock(lines, props, item.text, w)
           had_content = true
         endif
       endfor
       if !show_activity && (pending_tools > 0 || pending_thoughts > 0)
-        add(lines, RenderActivitySummary(pending_tools, pending_thoughts))
+        AddBarLine(lines, props, RenderActivitySummaryText(pending_tools, pending_thoughts), 'aivim_md_activity')
       endif
     elseif entry.type ==# 'note'
       add(lines, '')
-      add(lines, '> ' .. entry.icon .. ' ' .. entry.text)
+      AddBarLine(lines, props, entry.icon .. ' ' .. entry.text, 'aivim_md_meta')
     endif
   endfor
 
   setbufvar(bnr, '&modifiable', 1)
   silent deletebufline(bnr, 1, '$')
   setbufline(bnr, 1, lines)
+  prop_clear(1, len(lines), {bufnr: bnr})
+  markdown.ApplyProps(bnr, props, 1)
   setbufvar(bnr, '&modifiable', 0)
   ScrollChatToBottom()
 enddef
@@ -278,25 +322,10 @@ export def AppendChunk(chunk: string): void
   streaming_active = true
   if !empty(entry.items) && entry.items[-1].kind ==# 'text'
     entry.items[-1].text ..= chunk
-    # Fast incremental append to buffer
-    var bnr = EnsureChatBuf()
-    setbufvar(bnr, '&modifiable', 1)
-    var all = getbufline(bnr, 1, '$')
-    var last_idx = len(all)
-    var last_line = last_idx > 0 ? all[-1] : ''
-    var parts = split(chunk, "\n", true)
-    if len(parts) == 1
-      setbufline(bnr, max([1, last_idx]), last_line .. parts[0])
-    else
-      setbufline(bnr, max([1, last_idx]), last_line .. parts[0])
-      appendbufline(bnr, max([1, last_idx]), parts[1 :])
-    endif
-    setbufvar(bnr, '&modifiable', 0)
-    ScrollChatToBottom()
   else
     add(entry.items, {kind: 'text', text: chunk})
-    RenderChat()
   endif
+  RenderChat()
 enddef
 
 export def AppendNote(prefix: string, text: string): void
@@ -385,6 +414,9 @@ export def Open(focus_input: bool = true): void
   else
     ClosePopup()
     OpenVsplit(focus_input)
+  endif
+  if !empty(chat_entries)
+    RenderChat()
   endif
 enddef
 

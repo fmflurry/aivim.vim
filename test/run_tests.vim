@@ -28,6 +28,7 @@ import autoload 'aivim/providers.vim'
 import autoload 'aivim/context.vim'
 import autoload 'aivim/session.vim'
 import autoload 'aivim/ui.vim'
+import autoload 'aivim/markdown.vim'
 
 # 1. Providers catalog check
 var list = providers.List()
@@ -99,6 +100,54 @@ Assert(ui.Mode() ==# 'popup', 'toggled UI mode to popup')
 Assert(ui.IsOpen(), 'popup UI is open')
 session.ToggleMode()
 Assert(ui.Mode() ==# 'vsplit', 'toggled UI mode back to vsplit')
+
+# 5. Markdown interpreter & Vim 9 text properties
+var md_sample = join([
+  '# Main Title',
+  '## Section `code`',
+  'This has **bold**, *italic*, `inline_code`, and snake_case_var intact.',
+  'Visit [Vim](https://www.vim.org) for docs.',
+  '- [x] Done task',
+  '- [ ] Pending task',
+  '- Bullet item',
+  '  - Nested item',
+  '> Quoted **note**',
+  '---',
+  '```python',
+  'def hello():',
+  '    return "hi"',
+  '```',
+  '| Name | Status |',
+  '| --- | --- |',
+  '| **aivim** | `ok` |',
+], "\n")
+
+var rendered = markdown.Render(md_sample, 64)
+var rtext = join(rendered.lines, "\n")
+Assert(rtext !~# '^# Main Title', 'H1 strips raw # marker')
+Assert(rtext =~# 'Main Title', 'H1 keeps title text')
+Assert(rtext =~# '▎ Section code', 'H2 strips ## and inline backticks')
+Assert(rtext =~# 'This has bold, italic, inline_code, and snake_case_var intact\.', 'inline bold/italic/code stripped and snake_case preserved')
+Assert(rtext =~# 'Vim (https://www\.vim\.org)', 'link rendered cleanly')
+Assert(rtext =~# '☑ Done task', 'checked task rendered with ☑')
+Assert(rtext =~# '☐ Pending task', 'unchecked task rendered with ☐')
+Assert(rtext =~# '• Bullet item', 'top-level bullet rendered with •')
+Assert(rtext =~# '  ◦ Nested item', 'nested bullet rendered with ◦')
+Assert(rtext =~# '│ Quoted note', 'blockquote rendered with │ and bold stripped')
+Assert(rtext =~# '╭─ python', 'code fence header rendered with language')
+Assert(rtext =~# '│ def hello():', 'code block body rendered with gutter')
+Assert(rtext =~# '┌───────┬────────┐', 'markdown table rendered with Unicode box borders')
+Assert(rtext =~# '│ aivim │ ok     │', 'table cell inline markdown stripped and padded')
+
+var prop_types = map(copy(rendered.props), (_, p) => p.type)
+for expected_prop in ['aivim_md_h1', 'aivim_md_bold', 'aivim_md_italic', 'aivim_md_code', 'aivim_md_code_fence', 'aivim_md_table_header', 'aivim_md_link_text']
+  Assert(index(prop_types, expected_prop) >= 0, 'text property attached: ' .. expected_prop)
+endfor
+
+# Verify chat buffer actually holds Vim 9 text properties
+ui.AppendChunk("\n\n**Rendered** `ok`")
+var chat_props = prop_list(1, {bufnr: ui.ChatBuf(), end_lnum: len(getbufline(ui.ChatBuf(), 1, '$'))})
+Assert(!empty(chat_props), 'chat buffer has Vim 9 text properties applied')
 ui.Close()
 
 # Cleanup
